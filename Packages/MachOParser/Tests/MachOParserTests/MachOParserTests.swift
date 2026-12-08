@@ -143,7 +143,9 @@ func tempDirectory() throws -> URL {
     let nameField = Array(name.utf8) + [0, 0] // padded to 20
     func header(_ n: String, _ size: Int) -> [UInt8] {
         func field(_ s: String, _ w: Int) -> [UInt8] { Array((s + String(repeating: " ", count: w)).utf8.prefix(w)) }
-        return field(n, 16) + field("0", 12) + field("0", 6) + field("0", 6) + field("644", 8) + field("\(size)", 10) + [0x60, 0x0a]
+        let fields: [[UInt8]] = [field(n, 16), field("0", 12), field("0", 6), field("0", 6),
+                                 field("644", 8), field("\(size)", 10), [0x60, 0x0a]]
+        return fields.flatMap { $0 }
     }
     var bytes = Array("!<arch>\n".utf8)
     bytes += header("__.SYMDEF SORTED", 8) + Array(repeating: 0, count: 8)
