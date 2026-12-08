@@ -62,6 +62,6 @@ case "$mode" in
              -Xlinker -rpath -Xlinker "$dev/Frameworks"
              -Xlinker -rpath -Xlinker "$dev/usr/lib")
     fi
-    exec swift test "${flags[@]}" "$@"
+    exec swift test ${flags[@]+"${flags[@]}"} "$@"
     ;;
 esac
