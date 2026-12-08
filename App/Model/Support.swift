@@ -32,7 +32,7 @@ struct FriendlyError: Error, Sendable, Equatable {
             switch error {
             case .unrecognizedFormat:
                 self.init(title: "This file isn't a Mach-O binary",
-                          message: "Binary Inspector opens executables, libraries, object files, kernel extensions, dSYM files and app bundles.")
+                          message: "Machete opens executables, libraries, object files, kernel extensions, dSYM files and app bundles.")
             case .outOfBounds:
                 self.init(title: "This file is damaged or incomplete",
                           message: "Part of the file points past its end. The file may be truncated or corrupted.")

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build and run Binary Inspector with SwiftPM (the Command Line Tools are enough; Xcode is not used).
-# For a quick run without a bundle: `swift run BinaryInspector [file…]`.
+# Build and run Machete with SwiftPM (the Command Line Tools are enough; Xcode is not used).
+# For a quick run without a bundle: `swift run Machete [file…]`.
 #
-#   scripts/run.sh [app] [file…]         Build BinaryInspector.app and open it (optionally with files)
-#   scripts/run.sh bundle                Only build build/BinaryInspector.app
+#   scripts/run.sh [app] [file…]         Build Machete.app and open it (optionally with files)
+#   scripts/run.sh bundle                Only build build/Machete.app
 #   scripts/run.sh cli <args…>           Run the binspect command-line viewer
 #   scripts/run.sh test [swift-test args] Run the parser's unit tests
 #
@@ -13,7 +13,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 CONFIG="${CONFIG:-release}"
-APP="$root/build/BinaryInspector.app"
+APP="$root/build/Machete.app"
 
 mode="${1:-app}"
 case "$mode" in
@@ -22,16 +22,17 @@ case "$mode" in
 esac
 
 build_bundle() {
-  swift build -c "$CONFIG" --product BinaryInspector
+  swift build -c "$CONFIG" --product Machete
   local bin
-  bin="$(swift build -c "$CONFIG" --show-bin-path)/BinaryInspector"
+  bin="$(swift build -c "$CONFIG" --show-bin-path)/Machete"
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-  cp "$bin" "$APP/Contents/MacOS/BinaryInspector"
+  cp "$bin" "$APP/Contents/MacOS/Machete"
   cp Config/Info.plist "$APP/Contents/Info.plist"
+  cp App/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
   printf 'APPL????' > "$APP/Contents/PkgInfo"
   # Ad-hoc sign with the sandbox entitlements.
-  codesign --force --sign - --entitlements Config/BinaryInspector.entitlements "$APP" >/dev/null
+  codesign --force --sign - --entitlements Config/Machete.entitlements "$APP" >/dev/null
   # Make Launch Services pick up the document types (for Open With and the Dock icon).
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
   echo "Built $APP"

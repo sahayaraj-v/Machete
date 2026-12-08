@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
-struct BinaryInspectorApp: App {
+struct MacheteApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
@@ -15,14 +15,19 @@ struct BinaryInspectorApp: App {
     }
 }
 
-/// Makes `swift run BinaryInspector [file…]` behave like a launched app: started from a terminal
+/// Makes `swift run Machete [file…]` behave like a launched app: started from a terminal
 /// outside an .app bundle, the process would otherwise stay in the background without a Dock
 /// icon, and file paths given as arguments would be ignored.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isUnbundled: Bool { Bundle.main.bundleURL.pathExtension != "app" }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if isUnbundled { NSApp.setActivationPolicy(.regular) }
+        guard isUnbundled else { return }
+        NSApp.setActivationPolicy(.regular)
+        // Without a bundle there is no CFBundleIconFile to read, so set the Dock icon directly.
+        if let url = Bundle.module.url(forResource: "AppIcon", withExtension: "icns") {
+            NSApp.applicationIconImage = NSImage(contentsOf: url)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

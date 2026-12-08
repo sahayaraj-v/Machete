@@ -34,7 +34,7 @@ func compile(_ source: String, args: [String], output: URL) throws -> URL? {
 }
 
 func tempDirectory() throws -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("BinaryInspectorTests-\(UUID().uuidString)")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("MacheteTests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }

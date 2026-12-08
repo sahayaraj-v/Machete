@@ -1,23 +1,24 @@
 // swift-tools-version: 6.0
-// Binary Inspector builds with SwiftPM and the Command Line Tools alone; Xcode is not needed.
+// Machete builds with SwiftPM and the Command Line Tools alone; Xcode is not needed.
 //
-//   swift run BinaryInspector [file…]   run the app straight from the build folder
-//   scripts/run.sh [file…]              build build/BinaryInspector.app and open it
+//   swift run Machete [file…]       run the app straight from the build folder
+//   scripts/run.sh [file…]          build build/Machete.app and open it
 import Foundation
 import PackageDescription
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 
 let package = Package(
-    name: "BinaryInspector",
+    name: "Machete",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "BinaryInspector", targets: ["BinaryInspector"])],
+    products: [.executable(name: "Machete", targets: ["Machete"])],
     dependencies: [.package(path: "Packages/MachOParser")],
     targets: [
         .executableTarget(
-            name: "BinaryInspector",
+            name: "Machete",
             dependencies: [.product(name: "MachOParser", package: "MachOParser")],
             path: "App",
+            resources: [.copy("Resources/AppIcon.icns")], // for `swift run`; the .app uses Contents/Resources
             linkerSettings: [
                 // Embed Info.plist in the executable, so that an unbundled `swift run` still has a
                 // bundle identifier and document types.

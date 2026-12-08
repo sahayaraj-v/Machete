@@ -385,6 +385,6 @@ final class DocumentModel {
 
     /// Name used to autosave the window frame and split-view column widths for this document.
     var autosaveName: String? {
-        url.map { "BinaryInspector:" + $0.standardizedFileURL.path }
+        url.map { "Machete:" + $0.standardizedFileURL.path }
     }
 }
