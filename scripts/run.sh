@@ -1,32 +1,57 @@
 #!/usr/bin/env bash
-# Build and run BinaryInspector.
+# Build and run Binary Inspector with SwiftPM (the Command Line Tools are enough; Xcode is not used).
+# For a quick run without a bundle: `swift run BinaryInspector [file…]`.
 #
-#   scripts/run.sh [app] [file]          Launch the SwiftUI viewer (default)
+#   scripts/run.sh [app] [file…]         Build BinaryInspector.app and open it (optionally with files)
+#   scripts/run.sh bundle                Only build build/BinaryInspector.app
 #   scripts/run.sh cli <args…>           Run the binspect command-line viewer
-#   scripts/run.sh test [swift-test args] Run the test suite
+#   scripts/run.sh test [swift-test args] Run the parser's unit tests
 #
 # Set CONFIG=debug for a debug build (default: release).
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
 CONFIG="${CONFIG:-release}"
+APP="$root/build/BinaryInspector.app"
 
 mode="${1:-app}"
 case "$mode" in
-  app | cli | test) shift || true ;;
+  app | bundle | cli | test) shift || true ;;
   *) mode=app ;; # e.g. `scripts/run.sh /bin/ls` opens the file in the app
 esac
 
+build_bundle() {
+  swift build -c "$CONFIG" --product BinaryInspector
+  local bin
+  bin="$(swift build -c "$CONFIG" --show-bin-path)/BinaryInspector"
+  rm -rf "$APP"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+  cp "$bin" "$APP/Contents/MacOS/BinaryInspector"
+  cp Config/Info.plist "$APP/Contents/Info.plist"
+  printf 'APPL????' > "$APP/Contents/PkgInfo"
+  # Ad-hoc sign with the sandbox entitlements.
+  codesign --force --sign - --entitlements Config/BinaryInspector.entitlements "$APP" >/dev/null
+  # Make Launch Services pick up the document types (for Open With and the Dock icon).
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
+  echo "Built $APP"
+}
+
 case "$mode" in
+  bundle)
+    build_bundle
+    ;;
   app)
-    swift build -c "$CONFIG" --product BinaryInspector
-    exec ".build/$CONFIG/BinaryInspector" "$@"
+    build_bundle
+    if [[ $# -gt 0 ]]; then open -a "$APP" "$@"; else open "$APP"; fi
     ;;
   cli)
+    cd Packages/MachOParser
     swift build -c "$CONFIG" --product binspect
-    exec ".build/$CONFIG/binspect" "$@"
+    exec "$(swift build -c "$CONFIG" --show-bin-path)/binspect" "$@"
     ;;
   test)
+    cd Packages/MachOParser
     flags=()
     # Without Xcode, Swift Testing lives in the Command Line Tools and must be located explicitly.
     if [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then

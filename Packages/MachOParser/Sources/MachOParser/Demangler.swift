@@ -21,6 +21,10 @@ public enum Demangler {
 
     /// Returns the demangled form of a symbol, or the input when it is not mangled.
     public static func demangle(_ symbol: String) -> String {
+        // Runtime names of Swift classes (as stored in Objective-C metadata), e.g. "_TtC5MyApp4View".
+        if symbol.hasPrefix("_Tt"), let fn = swiftDemangle {
+            return call(symbol) { fn($0, $1, nil, nil, 0) } ?? symbol
+        }
         // Mach-O prepends an underscore to C-level names.
         let name = symbol.hasPrefix("_") ? String(symbol.dropFirst()) : symbol
         if swiftPrefixes.contains(where: name.hasPrefix), let fn = swiftDemangle {
@@ -37,7 +41,7 @@ public enum Demangler {
 
     public static func isMangled(_ symbol: String) -> Bool {
         let name = symbol.hasPrefix("_") ? symbol.dropFirst() : Substring(symbol)
-        return name.hasPrefix("_Z") || swiftPrefixes.contains(where: name.hasPrefix)
+        return symbol.hasPrefix("_Tt") || name.hasPrefix("_Z") || swiftPrefixes.contains(where: name.hasPrefix)
     }
 
     private static func call(_ name: String, _ body: (UnsafePointer<CChar>, Int) -> UnsafeMutablePointer<CChar>?) -> String? {

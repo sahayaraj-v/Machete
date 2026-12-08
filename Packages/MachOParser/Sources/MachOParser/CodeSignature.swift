@@ -38,8 +38,33 @@ public struct CodeSignature: Sendable {
     public let requirementsSize: Int?
     /// Size of the CMS (certificate) signature; zero or nil for ad-hoc signatures.
     public let cmsSignatureSize: Int?
+    /// Certificates in the CMS signature, in stored order (normally leaf first).
+    public let certificates: [CertificateSummary]
 
     public var isAdHoc: Bool { codeDirectories.first.map { $0.flags & 0x2 != 0 } ?? false }
+
+    /// The leaf certificate: the one that did not issue any other certificate in the chain.
+    public var leafCertificate: CertificateSummary? {
+        let issuers = Set(certificates.compactMap(\.issuerCommonName))
+        return certificates.first { $0.commonName.map { !issuers.contains($0) } ?? false } ?? certificates.first
+    }
+
+    /// The signing identity, such as "Apple Development: Jane Appleseed (ABCDE12345)",
+    /// "Software Signing", or "Ad Hoc" when there is no certificate.
+    public var signingIdentity: String {
+        if let name = leafCertificate?.commonName { return name }
+        return isAdHoc || certificates.isEmpty ? "Ad Hoc" : "Unknown"
+    }
+
+    /// The team identifier from the code directory, or the leaf certificate's organizational unit.
+    public var teamID: String? {
+        codeDirectories.lazy.compactMap(\.teamID).first ?? leafCertificate?.organizationalUnit
+    }
+
+    /// The primary code directory's CDHash.
+    public var cdHash: String? {
+        (codeDirectories.first { $0.slot == 0 } ?? codeDirectories.first)?.cdHash
+    }
 
     static func parse(_ image: ByteReader, offset: Int, size: Int) throws -> CodeSignature {
         let r = try image.slice(offset: offset, count: size)
@@ -57,6 +82,7 @@ public struct CodeSignature: Sendable {
         var derSize: Int?
         var requirementsSize: Int?
         var cmsSize: Int?
+        var certificates: [CertificateSummary] = []
 
         for i in 0..<count {
             let slot = try r.u32BE(12 + i * 8)
@@ -72,12 +98,17 @@ public struct CodeSignature: Sendable {
             case 0xfade_7171: entitlements = String(decoding: try blob.bytes(8, blobLength - 8), as: UTF8.self)
             case 0xfade_7172: derSize = blobLength - 8
             case 0xfade_0c01: requirementsSize = blobLength - 8
-            case 0xfade_0b01: cmsSize = blobLength - 8
+            case 0xfade_0b01:
+                cmsSize = blobLength - 8
+                if blobLength > 8, let cms = try? blob.slice(offset: 8, count: blobLength - 8).withEndianness(littleEndian: false) {
+                    certificates = (try? DER.certificates(inCMS: cms)) ?? []
+                }
             default: break
             }
         }
         return CodeSignature(length: length, blobs: blobs, codeDirectories: directories, entitlements: entitlements,
-                             derEntitlementsSize: derSize, requirementsSize: requirementsSize, cmsSignatureSize: cmsSize)
+                             derEntitlementsSize: derSize, requirementsSize: requirementsSize, cmsSignatureSize: cmsSize,
+                             certificates: certificates)
     }
 }
 
@@ -168,7 +199,7 @@ public struct CodeDirectory: Sendable, Identifiable {
         let hashType = try r.u8(37)
         let pageShift = try r.u8(39)
 
-        let blob = Data(r.allBytes)
+        let blob = r.allData
         let digest: [UInt8]? = switch hashType {
         case 1: Array(Insecure.SHA1.hash(data: blob))
         case 2, 3: Array(SHA256.hash(data: blob))

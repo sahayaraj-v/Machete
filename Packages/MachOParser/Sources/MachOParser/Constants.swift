@@ -215,11 +215,11 @@ public enum LC {
         names[command] ?? "LC_UNKNOWN(\(Fmt.hex(command)))"
     }
 
-    static let dylibCommands: Set<UInt32> = [
+    public static let dylibCommands: Set<UInt32> = [
         loadDylib, loadWeakDylib, reexportDylib, loadUpwardDylib, lazyLoadDylib, idDylib,
     ]
 
-    static let linkeditDataCommands: Set<UInt32> = [
+    public static let linkeditDataCommands: Set<UInt32> = [
         codeSignature, segmentSplitInfo, functionStarts, dataInCode, dylibCodeSignDRs,
         linkerOptimizationHint, dyldExportsTrie, dyldChainedFixups, atomInfo, functionVariants,
         functionVariantFixups,

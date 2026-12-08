@@ -121,21 +121,28 @@ public struct BinaryFile: Sendable {
     public let format: Format
     public let slices: [Slice]
 
+    /// Opens a file by memory-mapping it. Bundles (`.app`, `.framework`, `.kext`, `.dSYM`) are
+    /// resolved to their main binary first; see `resolveBundle(_:)`.
     public init(contentsOf url: URL) throws {
+        let resolved = Self.resolveBundle(url)
         let data: Data
         do {
-            data = try Data(contentsOf: url, options: .mappedIfSafe)
+            data = try Data(contentsOf: resolved, options: .alwaysMapped)
         } catch {
-            throw MachOError.io("cannot read \(url.path): \(error.localizedDescription)")
+            throw MachOError.io("cannot read \(resolved.path): \(error.localizedDescription)")
         }
-        try self.init(bytes: [UInt8](data), path: url.path)
+        try self.init(data: data, path: resolved.path)
     }
 
     public init(bytes: [UInt8], path: String = "<memory>") throws {
-        let r = ByteReader(bytes)
+        try self.init(data: Data(bytes), path: path)
+    }
+
+    public init(data: Data, path: String = "<memory>") throws {
+        let r = ByteReader(data)
         self.path = path
-        self.size = bytes.count
-        guard bytes.count >= 8 else { throw MachOError.malformed("file is too small to be a Mach-O (\(bytes.count) bytes)") }
+        self.size = r.count
+        guard r.count >= 8 else { throw MachOError.malformed("file is too small to be a Mach-O (\(r.count) bytes)") }
 
         let magic = try r.u32BE(0)
         if magic == Magic.fat || magic == Magic.fat64 {
@@ -169,7 +176,7 @@ public struct BinaryFile: Sendable {
             let content = try Self.content(of: r)
             if case let .failed(error) = content { throw error }
             if case .archive = content { self.format = .archive } else { self.format = .machO }
-            self.slices = [Slice(index: 0, arch: nil, offset: 0, size: bytes.count, content: content)]
+            self.slices = [Slice(index: 0, arch: nil, offset: 0, size: r.count, content: content)]
         }
     }
 
@@ -186,5 +193,36 @@ public struct BinaryFile: Sendable {
         case let .universal(is64): return "Universal binary\(is64 ? " (64-bit fat header)" : ""), \(slices.count) architecture\(slices.count == 1 ? "" : "s")"
         case .archive: return "Static library archive"
         }
+    }
+}
+
+// MARK: - Bundles
+
+extension BinaryFile {
+    /// Maps a bundle to the binary inside it; returns any other URL unchanged.
+    ///
+    /// - `.app`, `.framework`, `.kext`, `.bundle`, … : the main executable (`Contents/MacOS/<name>` on macOS)
+    /// - `.dSYM`: the DWARF companion in `Contents/Resources/DWARF`
+    public static func resolveBundle(_ url: URL) -> URL {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return url
+        }
+        if url.pathExtension.lowercased() == "dsym" {
+            let dwarf = url.appendingPathComponent("Contents/Resources/DWARF")
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dwarf.path))?.filter { !$0.hasPrefix(".") }.sorted()
+            if let first = names?.first { return dwarf.appendingPathComponent(first) }
+            return url
+        }
+        if let executable = Bundle(url: url)?.executableURL, FileManager.default.fileExists(atPath: executable.path) {
+            return executable
+        }
+        // Bundles without an Info.plist: fall back to Contents/MacOS/<bundle name>.
+        let name = url.deletingPathExtension().lastPathComponent
+        for candidate in ["Contents/MacOS/\(name)", name] {
+            let file = url.appendingPathComponent(candidate)
+            if FileManager.default.fileExists(atPath: file.path) { return file }
+        }
+        return url
     }
 }

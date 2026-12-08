@@ -1,4 +1,5 @@
 import Foundation
+import MachO
 import Testing
 @testable import MachOParser
 
@@ -222,10 +223,159 @@ func tempDirectory() throws -> URL {
     #expect(objectImage.symbols.contains { $0.name == "_puts" && $0.kind == .undefined })
 }
 
+@Test func parsesUniversalSystemBinarySlices() throws {
+    let file = try BinaryFile(contentsOf: URL(fileURLWithPath: "/bin/ls"))
+    guard case .universal = file.format else {
+        print("/bin/ls is not universal on this system; skipping")
+        return
+    }
+    #expect(file.slices.count >= 2)
+    let names = Set(file.slices.map(\.archName))
+    #expect(names.contains("x86_64"))
+    #expect(names.contains { $0.hasPrefix("arm64") })
+    for slice in file.slices {
+        let image = try #require(slice.image)
+        // Each slice's header must agree with its fat_arch entry.
+        #expect(image.header.cpuType == slice.arch?.cpuType)
+        #expect(slice.offset > 0 && slice.offset + slice.size <= file.size)
+    }
+}
+
+@Test func readsSigningCertificates() throws {
+    let image = try #require(try BinaryFile(contentsOf: URL(fileURLWithPath: "/bin/ls")).slices.first?.image)
+    let signature = try #require(try image.codeSignature())
+    #expect(!signature.isAdHoc)
+    #expect(signature.certificates.count >= 2)
+    #expect(signature.signingIdentity.hasSuffix("Software Signing")) // "Software Signing" or "macOS Software Signing"
+    #expect(signature.certificates.contains { $0.commonName == "Apple Root CA" })
+    #expect(signature.cdHash?.count == 40)
+}
+
+@Test func resolvesBundlesToTheirBinary() throws {
+    let app = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+    guard FileManager.default.fileExists(atPath: app.path) else { return }
+    let resolved = BinaryFile.resolveBundle(app)
+    #expect(resolved.path.hasSuffix("Contents/MacOS/Calculator"))
+    let file = try BinaryFile(contentsOf: app)
+    #expect(file.path == resolved.path)
+    #expect(!file.slices.compactMap(\.image).isEmpty)
+
+    // A dSYM-shaped bundle resolves to the DWARF companion.
+    let dir = try tempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let dwarf = dir.appendingPathComponent("Tool.dSYM/Contents/Resources/DWARF")
+    try FileManager.default.createDirectory(at: dwarf, withIntermediateDirectories: true)
+    try Data(makeMachO(fileType: 0xa)).write(to: dwarf.appendingPathComponent("Tool"))
+    let dsym = try BinaryFile(contentsOf: dir.appendingPathComponent("Tool.dSYM"))
+    #expect(dsym.slices.first?.image?.header.fileTypeName == "DSYM")
+
+    // Plain files pass through unchanged.
+    #expect(BinaryFile.resolveBundle(URL(fileURLWithPath: "/bin/ls")).path == "/bin/ls")
+}
+
+@Test func decodesObjectiveCMetadata() throws {
+    let dir = try tempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let source = """
+    #import <Foundation/Foundation.h>
+    @protocol Greeter <NSObject>
+    - (NSString *)greet:(NSString *)name;
+    @optional
+    + (void)wave;
+    @end
+    @interface Probe : NSObject <Greeter> {
+        int _counter;
+    }
+    @property (nonatomic, copy) NSString *title;
+    + (instancetype)probe;
+    @end
+    @implementation Probe
+    + (instancetype)probe { return [self new]; }
+    - (NSString *)greet:(NSString *)name { return [@"Hello " stringByAppendingString:name]; }
+    @end
+    @interface SubProbe : Probe
+    @end
+    @implementation SubProbe
+    @end
+    @interface NSString (ProbeAdditions)
+    - (NSString *)probed;
+    @end
+    @implementation NSString (ProbeAdditions)
+    - (NSString *)probed { return self; }
+    @end
+    int main(void) { return [[[Probe probe] greet:@"x"] length] > 0 ? 0 : 1; }
+    """
+    let binary = try compile(source, args: ["-x", "objective-c", "-fobjc-arc", "-framework", "Foundation"],
+                             output: dir.appendingPathComponent("probe"))
+    guard let binary else {
+        print("clang unavailable; skipping")
+        return
+    }
+    let image = try #require(try BinaryFile(contentsOf: binary).slices.first?.image)
+    #expect(image.hasObjCMetadata)
+    let objc = image.objcMetadata()
+
+    let probe = try #require(objc.classes.first { $0.name == "Probe" })
+    #expect(probe.superclassName == "NSObject")
+    #expect(probe.protocols == ["Greeter"])
+    #expect(probe.methods.contains { $0.name == "greet:" && !$0.isClassMethod && $0.implementation != nil })
+    #expect(probe.methods.contains { $0.name == "probe" && $0.isClassMethod })
+    #expect(probe.methods.contains { $0.name == "title" })
+    #expect(probe.ivars.map(\.name).contains("_counter"))
+    #expect(probe.properties.map(\.name).contains("title"))
+    #expect(objc.classes.first { $0.name == "SubProbe" }?.superclassName == "Probe")
+
+    let greeter = try #require(objc.protocols.first { $0.name == "Greeter" })
+    #expect(greeter.methods.map(\.name) == ["greet:"])
+    #expect(greeter.optionalMethods.map(\.name) == ["wave"])
+    #expect(greeter.protocols == ["NSObject"])
+
+    let category = try #require(objc.categories.first)
+    #expect(category.name == "ProbeAdditions")
+    #expect(category.className == "NSString")
+    #expect(category.methods.map(\.name) == ["probed"])
+}
+
+/// Nominal types declared here end up in the test bundle's `__swift5_types` section.
+struct SwiftMetadataProbe {
+    var first: Int
+    var second: String
+    enum Inner { case alpha, beta }
+}
+protocol SwiftMetadataProbeProtocol {}
+
+@Test func decodesSwiftMetadata() throws {
+    // Find this test bundle's own image among the loaded images.
+    let path = try #require((0..<_dyld_image_count()).lazy
+        .compactMap { _dyld_get_image_name($0).map { String(cString: $0) } }
+        .first { $0.hasSuffix("/MachOParserTests") || $0.hasSuffix("/MachOParserPackageTests") })
+    let file = try BinaryFile(contentsOf: URL(fileURLWithPath: path))
+    let image = try #require(file.slices.first { $0.archName.hasPrefix(CPU.hostName) }?.image ?? file.slices.first?.image)
+    #expect(image.hasSwiftMetadata)
+    let swift = image.swiftMetadata()
+    let probe = try #require(swift.types.first { $0.name == "SwiftMetadataProbe" })
+    #expect(probe.kind == .struct)
+    #expect(probe.qualifiedName == "MachOParserTests.SwiftMetadataProbe")
+    #expect(probe.fields == ["first", "second"])
+    let inner = try #require(swift.types.first { $0.name == "Inner" })
+    #expect(inner.kind == .enum)
+    #expect(inner.qualifiedName == "MachOParserTests.SwiftMetadataProbe.Inner")
+    #expect(inner.fields == ["alpha", "beta"])
+    #expect(swift.protocols.contains { $0.qualifiedName == "MachOParserTests.SwiftMetadataProbeProtocol" })
+}
+
+@Test func readsFilesThroughAMemoryMap() throws {
+    // A Data slice that does not start at index zero must still read from offset 0.
+    let backing = Data([0xff, 0xff] + makeMachO())
+    let image = try MachOImage(reader: ByteReader(backing[2...]))
+    #expect(image.header.cpuName == "arm64")
+}
+
 @Test func demanglesSwiftAndCxx() {
     #expect(Demangler.demangle("_$sSi") == "Swift.Int")
     #expect(Demangler.demangle("__Z3fooi") == "foo(int)")
     #expect(Demangler.demangle("_main") == "_main")
+    #expect(Demangler.demangle("_TtC5MyApp4View") == "MyApp.View")
 }
 
 // MARK: - Robustness
@@ -253,6 +403,8 @@ func tempDirectory() throws -> URL {
             _ = image.loadCommands.map(\.fields)
             _ = image.symbols.map { image.location(of: $0) + image.nmType(for: $0) }
             _ = image.entryPoint
+            _ = image.objcMetadata()
+            _ = image.swiftMetadata()
         }
     }
 }

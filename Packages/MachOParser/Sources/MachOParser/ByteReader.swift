@@ -23,10 +23,12 @@ public enum MachOError: Error, Sendable, Equatable, CustomStringConvertible {
 
 /// A bounds-checked, endian-aware view over a region of a byte buffer.
 ///
-/// Readers are cheap to copy and slice: every slice shares the same underlying storage and
-/// addresses bytes relative to its own start.
+/// Readers are cheap to copy and slice: every slice shares the same underlying storage (usually a
+/// memory-mapped file) and addresses bytes relative to its own start. Every read is bounds-checked
+/// and throws `MachOError.outOfBounds` instead of trapping.
 public struct ByteReader: Sendable {
-    public let storage: [UInt8]
+    /// The whole underlying buffer, indexed from zero.
+    public let storage: Data
     /// Offset of this view inside `storage`.
     public let base: Int
     /// Number of bytes visible through this view.
@@ -34,10 +36,17 @@ public struct ByteReader: Sendable {
     public let isLittleEndian: Bool
 
     public init(_ bytes: [UInt8], littleEndian: Bool = true) {
-        self.init(storage: bytes, base: 0, count: bytes.count, littleEndian: littleEndian)
+        self.init(Data(bytes), littleEndian: littleEndian)
     }
 
-    init(storage: [UInt8], base: Int, count: Int, littleEndian: Bool) {
+    /// Wraps `data` without copying it (a memory-mapped `Data` stays mapped).
+    public init(_ data: Data, littleEndian: Bool = true) {
+        // Slices of Data keep their parent's indices; rebase so that offset 0 is the first byte.
+        let storage = data.startIndex == 0 ? data : Data(data)
+        self.init(storage: storage, base: 0, count: storage.count, littleEndian: littleEndian)
+    }
+
+    init(storage: Data, base: Int, count: Int, littleEndian: Bool) {
         self.storage = storage
         self.base = base
         self.count = count
@@ -68,16 +77,9 @@ public struct ByteReader: Sendable {
 
     @inline(__always)
     private func integer<T: FixedWidthInteger & UnsignedInteger>(_ offset: Int, _: T.Type, littleEndian: Bool) throws -> T {
-        let size = MemoryLayout<T>.size
-        try check(offset, size)
-        let p = base + offset
-        var value: T = 0
-        if littleEndian {
-            for i in stride(from: size - 1, through: 0, by: -1) { value = value << 8 | T(storage[p + i]) }
-        } else {
-            for i in 0..<size { value = value << 8 | T(storage[p + i]) }
-        }
-        return value
+        try check(offset, MemoryLayout<T>.size)
+        let raw = storage.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: base + offset, as: T.self) }
+        return littleEndian ? T(littleEndian: raw) : T(bigEndian: raw)
     }
 
     public func u8(_ offset: Int) throws -> UInt8 {
@@ -96,17 +98,23 @@ public struct ByteReader: Sendable {
 
     // MARK: Bytes and strings
 
+    /// A copy of `length` bytes at `offset`.
     public func bytes(_ offset: Int, _ length: Int) throws -> ArraySlice<UInt8> {
+        ArraySlice(try data(offset, length))
+    }
+
+    /// `length` bytes at `offset`, sharing storage with the reader (no copy).
+    public func data(_ offset: Int, _ length: Int) throws -> Data {
         try check(offset, length)
         return storage[(base + offset)..<(base + offset + length)]
     }
 
-    /// All bytes visible through this reader.
-    public var allBytes: ArraySlice<UInt8> { storage[base..<(base + count)] }
+    /// All bytes visible through this reader, sharing storage (no copy).
+    public var allData: Data { storage[base..<(base + count)] }
 
     /// A fixed-width, NUL-padded string such as `segname[16]`.
     public func fixedString(_ offset: Int, length: Int) throws -> String {
-        let raw = try bytes(offset, length)
+        let raw = try data(offset, length)
         let end = raw.firstIndex(of: 0) ?? raw.endIndex
         return String(decoding: raw[raw.startIndex..<end], as: UTF8.self)
     }
@@ -116,9 +124,13 @@ public struct ByteReader: Sendable {
         try check(offset, 0)
         var end = base + count
         if let limit { end = min(end, base + offset + max(0, limit)) }
-        var i = base + offset
-        while i < end && storage[i] != 0 { i += 1 }
-        return String(decoding: storage[(base + offset)..<i], as: UTF8.self)
+        let start = base + offset
+        let terminator = storage.withUnsafeBytes { raw -> Int in
+            guard end > start else { return start }
+            let region = UnsafeRawBufferPointer(rebasing: raw[start..<end])
+            return region.firstIndex(of: 0).map { start + $0 } ?? end
+        }
+        return String(decoding: storage[start..<terminator], as: UTF8.self)
     }
 
     // MARK: LEB128
