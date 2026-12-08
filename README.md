@@ -7,6 +7,11 @@ header, load commands, segments and sections, symbols, strings, code signature, 
 Objective-C and Swift metadata. It is written in Swift and SwiftUI, has no third-party
 dependencies, and parses every file itself, without calling `otool`, `nm` or `codesign`.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" alt="Machete showing the load commands of /usr/bin/xxd: the structure tree on the left, a table of load commands in the middle, and the selected __TEXT segment's fields and highlighted bytes on the right">
+</picture>
+
 Requires macOS 14 or later.
 
 ## Building
