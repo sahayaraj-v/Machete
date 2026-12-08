@@ -1,0 +1,91 @@
+# Build Machete.app and publish it as a GitHub release.
+# Run it from the Actions tab ("Release" → "Run workflow"), or:
+#   gh workflow run release.yml -f version=1.0.0
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the leading v (e.g. 1.0.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as a pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Version must look like 1.2 or 1.2.3, got '$VERSION'"; exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists"; exit 1
+          fi
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Run parser tests
+        run: scripts/run.sh test
+
+      - name: Stamp version into Info.plist
+        run: |
+          plutil -replace CFBundleShortVersionString -string "$VERSION" Config/Info.plist
+          plutil -replace CFBundleVersion -string "${{ github.run_number }}" Config/Info.plist
+
+      - name: Build app bundle
+        run: CONFIG=release scripts/run.sh bundle
+
+      - name: Package
+        run: |
+          zip="Machete-$VERSION-macOS-$(uname -m).zip"
+          ditto -c -k --sequesterRsrc --keepParent build/Machete.app "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          Machete $VERSION for macOS 14 or later ($(uname -m)).
+
+          The app is signed ad hoc and not notarized, so Gatekeeper blocks it on first launch.
+          After unzipping, either clear the quarantine flag:
+
+              xattr -dr com.apple.quarantine Machete.app
+
+          or open it once, then allow it under System Settings → Privacy & Security.
+          EOF
+          flags=()
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "Machete $VERSION" \
+            --notes-file notes.md \
+            --generate-notes \
+            "${flags[@]}"
