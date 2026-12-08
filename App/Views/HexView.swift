@@ -128,10 +128,18 @@ final class HexDocumentView: NSView {
 
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let highlightColor = NSColor.selectedTextBackgroundColor
-        let offsetAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: highContrast ? NSColor.labelColor : NSColor.secondaryLabelColor]
-        let byteAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        let highlightedAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.selectedTextColor]
-        let asciiAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: highContrast ? NSColor.labelColor : NSColor.secondaryLabelColor]
+        // Zero bytes fade back and printable text stands out, so strings and structure are easy to spot.
+        let strong = NSColor.labelColor
+        let weak = highContrast ? NSColor.labelColor : NSColor.secondaryLabelColor
+        let faint = highContrast ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
+        let selected = NSColor.selectedTextColor
+        let offsetAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: weak]
+
+        // Hairlines between the offset, hex and text columns.
+        NSColor.separatorColor.setFill()
+        for x in [hexColumn - charWidth, asciiColumn - charWidth] {
+            NSRect(x: floor(x), y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
+        }
 
         for row in firstRow...lastRow {
             let start = row * bytesPerRow
@@ -146,25 +154,42 @@ final class HexDocumentView: NSView {
                 highlightColor.setFill()
                 let hexStart = hexColumn + CGFloat(from * 3 + (from >= 8 ? 1 : 0)) * charWidth
                 let hexEnd = hexColumn + CGFloat(to * 3 + (to > 8 ? 1 : 0) - 1) * charWidth
-                NSRect(x: hexStart - 2, y: y, width: hexEnd - hexStart + 4, height: lineHeight).fill()
-                NSRect(x: asciiColumn + CGFloat(from) * charWidth, y: y, width: CGFloat(to - from) * charWidth, height: lineHeight).fill()
+                // Round only the ends of the highlight, so consecutive rows join into one block.
+                let first = highlight.lowerBound >= start, last = highlight.upperBound <= start + count
+                Self.fill(NSRect(x: hexStart - 3, y: y, width: hexEnd - hexStart + 6, height: lineHeight), roundTop: first, roundBottom: last)
+                Self.fill(NSRect(x: asciiColumn + CGFloat(from) * charWidth - 1, y: y, width: CGFloat(to - from) * charWidth + 2, height: lineHeight),
+                          roundTop: first, roundBottom: last)
             }
 
             let offset = String(start, radix: 16)
             let offsetText = String(repeating: "0", count: max(0, offsetDigits - offset.count)) + offset
             (offsetText as NSString).draw(at: NSPoint(x: inset.width, y: y + 1), withAttributes: offsetAttributes)
 
-            var ascii = ""
+            let hex = NSMutableAttributedString()
+            let ascii = NSMutableAttributedString()
             for (i, byte) in bytes.enumerated() {
-                let absolute = start + i
-                let isHighlighted = highlight?.contains(absolute) ?? false
-                let x = hexColumn + CGFloat(i * 3 + (i >= 8 ? 1 : 0)) * charWidth
-                (Self.hexPairs[Int(byte)] as NSString).draw(at: NSPoint(x: x, y: y + 1),
-                                                           withAttributes: isHighlighted ? highlightedAttributes : byteAttributes)
-                ascii.append((0x20..<0x7f).contains(byte) ? Character(UnicodeScalar(byte)) : ".")
+                let isHighlighted = highlight?.contains(start + i) ?? false
+                let isPrintable = (0x20..<0x7f).contains(byte)
+                let color = isHighlighted ? selected : (byte == 0 ? faint : (isPrintable ? strong : weak))
+                hex.append(NSAttributedString(string: Self.hexPairs[Int(byte)] + (i == 7 ? "  " : " "),
+                                              attributes: [.font: font, .foregroundColor: color]))
+                ascii.append(NSAttributedString(string: isPrintable ? String(UnicodeScalar(byte)) : "·",
+                                                attributes: [.font: font, .foregroundColor: isHighlighted ? selected : (isPrintable ? strong : faint)]))
             }
-            (ascii as NSString).draw(at: NSPoint(x: asciiColumn, y: y + 1), withAttributes: asciiAttributes)
+            hex.draw(at: NSPoint(x: hexColumn, y: y + 1))
+            ascii.draw(at: NSPoint(x: asciiColumn, y: y + 1))
         }
+    }
+
+    private static func fill(_ rect: NSRect, roundTop: Bool, roundBottom: Bool) {
+        let radius: CGFloat = 3
+        guard roundTop || roundBottom else { rect.fill(); return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        // Square off the corners that continue into the next or previous row.
+        if !roundTop { path.append(NSBezierPath(rect: NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: radius))) }
+        if !roundBottom { path.append(NSBezierPath(rect: NSRect(x: rect.minX, y: rect.maxY - radius, width: rect.width, height: radius))) }
+        path.windingRule = .nonZero
+        path.fill()
     }
 
     private static let hexPairs: [String] = (0...255).map { String(format: "%02x", $0) }

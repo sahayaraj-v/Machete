@@ -68,7 +68,7 @@ struct DocumentView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
         } content: {
             ContentColumn(model: model)
-                .navigationSplitViewColumnWidth(min: 340, ideal: 560)
+                .navigationSplitViewColumnWidth(min: 320, ideal: 460)
         } detail: {
             InspectorColumn(model: model)
         }

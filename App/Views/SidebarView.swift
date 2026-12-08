@@ -65,6 +65,7 @@ private struct NodeLabel: View {
             HStack(spacing: 6) {
                 Text(node.title)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 if let subtitle = node.subtitle, Int(subtitle) == nil {
                     Text(subtitle)
                         .foregroundStyle(.secondary)
@@ -74,6 +75,7 @@ private struct NodeLabel: View {
             }
         } icon: {
             Image(systemName: node.systemImage)
+                .foregroundStyle(Theme.tint(for: node.kind, systemImage: node.systemImage))
         }
         .badge(node.subtitle.flatMap { Int($0) } ?? 0)
         .help(node.accessibilityLabel)

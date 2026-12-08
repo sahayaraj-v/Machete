@@ -20,15 +20,37 @@ struct ContentColumn: View {
                 } else if model.visibleRows.isEmpty && !model.searchText.isEmpty && !model.isFiltering {
                     ContentUnavailableView.search(text: model.searchText)
                 } else {
-                    RowTable(model: model, spec: spec)
-                        .id(spec.id + "|" + (model.selectedNodeID ?? ""))
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            StatusBar(shown: model.visibleRows.count, total: rows.count, isFiltering: model.isFiltering)
-                        }
+                    VStack(spacing: 0) {
+                        header(total: rows.count)
+                        RowTable(model: model, spec: spec)
+                            .id(spec.id + "|" + (model.selectedNodeID ?? ""))
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                StatusBar(shown: model.visibleRows.count, total: rows.count, isFiltering: model.isFiltering)
+                            }
+                    }
                 }
             }
         }
         .navigationTitle(model.selectedNode?.title ?? model.displayName)
+    }
+
+    @ViewBuilder
+    private func header(total: Int) -> some View {
+        if let node = model.selectedNode {
+            VStack(spacing: 0) {
+                ColumnHeader(systemImage: node.systemImage,
+                             tint: Theme.tint(for: node.kind, systemImage: node.systemImage),
+                             title: node.title,
+                             subtitle: node.subtitle.flatMap { Int($0) == nil ? $0 : nil }) {
+                    CapsuleLabel(text: total.formatted())
+                        .help("\(total.formatted()) items")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                Divider()
+            }
+            .background(.bar)
+        }
     }
 }
 
@@ -42,10 +64,18 @@ private struct RowTable: View {
               columnCustomization: model.columnCustomization(for: spec)) {
             TableColumn(spec.nameTitle, sortUsing: RowComparator(column: .name, demangle: demangle)) { row in
                 let name = row.displayName(demangle: demangle)
-                Text(name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(row.demangled.map { demangle ? row.name : $0 } ?? name)
+                HStack(spacing: 6) {
+                    if let icon = Theme.icon(for: row) {
+                        Image(systemName: icon.systemImage)
+                            .foregroundStyle(icon.tint)
+                            .frame(width: 16)
+                            .accessibilityHidden(true)
+                    }
+                    Text(name)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .help(row.demangled.map { demangle ? row.name : $0 } ?? name)
             }
             .width(min: 120, ideal: 280)
             .customizationID("name")

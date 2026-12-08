@@ -9,7 +9,7 @@ struct InspectorColumn: View {
     var body: some View {
         if let inspector = model.inspector {
             VSplitView {
-                FieldList(content: inspector)
+                FieldList(content: inspector, icon: icon)
                     .frame(minHeight: 160, idealHeight: 320)
                 HexPanel(model: model, range: inspector.range)
                     .frame(minHeight: 120, idealHeight: 260)
@@ -19,10 +19,21 @@ struct InspectorColumn: View {
                                    description: Text("Select an item to see its details."))
         }
     }
+
+    /// The selected row's icon, or the selected node's when no single row is selected.
+    private var icon: (systemImage: String, tint: Color) {
+        if model.selectedRowIDs.count == 1, let row = model.rows(for: model.selectedRowIDs).first,
+           let icon = Theme.icon(for: row) {
+            return icon
+        }
+        guard let node = model.selectedNode else { return ("info.circle", .secondary) }
+        return (node.systemImage, Theme.tint(for: node.kind, systemImage: node.systemImage))
+    }
 }
 
 private struct FieldList: View {
     let content: InspectorContent
+    let icon: (systemImage: String, tint: Color)
 
     /// The untitled first section goes under the title header; the rest get their own headers.
     private var leading: [Field] {
@@ -33,6 +44,12 @@ private struct FieldList: View {
         content.sections.first?.title == nil ? Array(content.sections.dropFirst()) : content.sections
     }
 
+    /// A bare count ("92") reads better with its unit.
+    private var subtitle: String? {
+        guard let subtitle = content.subtitle, let count = Int(subtitle) else { return content.subtitle }
+        return count == 1 ? "1 item" : "\(count.formatted()) items"
+    }
+
     var body: some View {
         Form {
             Section {
@@ -40,18 +57,10 @@ private struct FieldList: View {
                     FieldRow(field: field)
                 }
             } header: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(content.title)
-                        .font(.headline)
-                        .textSelection(.enabled)
-                    if let subtitle = content.subtitle {
-                        Text(subtitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
+                ColumnHeader(systemImage: icon.systemImage, tint: icon.tint, title: content.title, subtitle: subtitle)
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .padding(.bottom, 4)
             }
 
             ForEach(Array(rest.enumerated()), id: \.offset) { _, section in
@@ -106,25 +115,40 @@ private struct HexPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Hex")
-                    .font(.headline)
+            HStack(spacing: 8) {
+                Label("Bytes", systemImage: "number.square")
+                    .font(.subheadline.weight(.semibold))
+                    .labelStyle(TintedIconLabelStyle(tint: .gray))
                 Spacer()
                 if let range {
-                    Text("\(Fmt.hex(range.lowerBound))–\(Fmt.hex(range.upperBound)), \(Formatters.size(range.count))")
-                        .font(.callout.monospacedDigit())
+                    Text("\(Fmt.hex(range.lowerBound))–\(Fmt.hex(range.upperBound))")
+                        .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
+                    CapsuleLabel(text: Formatters.size(range.count))
                         .help(Formatters.exactBytes(range.count))
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
+            .background(.bar)
+            .accessibilityElement(children: .combine)
             Divider()
             if let id = model.currentTargetID, let reader = model.reader(for: id) {
                 HexView(reader: reader, identity: id, highlight: range, scrollRequest: model.hexScrollRequest)
             } else {
                 ContentUnavailableView("No Bytes", systemImage: "number", description: Text("Select an architecture to see its bytes."))
             }
+        }
+    }
+}
+
+private struct TintedIconLabelStyle: LabelStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.foregroundStyle(tint)
+            configuration.title
         }
     }
 }
