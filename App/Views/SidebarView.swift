@@ -5,6 +5,20 @@ struct SidebarView: View {
     @Bindable var model: DocumentModel
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .onChange(of: model.sidebarScrollRequest) {
+                    // Wait a turn so newly expanded rows exist before scrolling to one.
+                    guard let id = model.selectedNodeID else { return }
+                    Task { @MainActor in
+                        await Task.yield()
+                        withAnimation { proxy.scrollTo(id, anchor: .center) }
+                    }
+                }
+        }
+    }
+
+    private var list: some View {
         List(selection: $model.selectedNodeID) {
             if let tree = model.tree {
                 NodeRow(node: tree, model: model)
@@ -33,18 +47,23 @@ private struct NodeRow: View {
     @Bindable var model: DocumentModel
 
     var body: some View {
-        if let children = node.children, !children.isEmpty {
+        if node.isExpandable {
             DisclosureGroup(isExpanded: expanded) {
-                ForEach(children) { child in
-                    NodeRow(node: child, model: model)
+                // Lazy children are built only once the node is open.
+                if model.expandedNodeIDs.contains(node.id) {
+                    ForEach(model.children(of: node)) { child in
+                        NodeRow(node: child, model: model)
+                    }
                 }
             } label: {
                 NodeLabel(node: node)
             }
             .tag(node.id)
+            .id(node.id)
         } else {
             NodeLabel(node: node)
                 .tag(node.id)
+                .id(node.id)
         }
     }
 

@@ -26,8 +26,31 @@ enum Theme {
         case "signature", "checkmark.seal", "checkmark.shield": .pink
         case "lock": .red
         case "square.split.2x2": .cyan
+        case "arrow.right.circle", "arrow.turn.down.right", "arrow.triangle.branch": .teal
+        case "number.square", "number", "square.stack": .gray
+        case "rectangle.split.3x1": .mint
         case "exclamationmark.triangle": .yellow
         default: .secondary
+        }
+    }
+
+    /// The colour of each kind of bytes in the hex view.
+    static func byteColor(_ category: ByteCategory) -> NSColor {
+        switch category {
+        case .header: .systemBlue
+        case .loadCommands: .systemIndigo
+        case .code: .systemPurple
+        case .strings: .systemGreen
+        case .pointers: .systemTeal
+        case .metadata: .systemOrange
+        case .data: .systemCyan
+        case .symbols: .systemPink
+        case .fixups: .systemBrown
+        case .exports: .systemMint
+        case .signature: .systemRed
+        case .linkedit: .systemGray
+        case .padding: .systemGray
+        case .unclaimed: .systemYellow
         }
     }
 
@@ -47,6 +70,10 @@ enum Theme {
             symbol = row.type.hasPrefix("Undefined") ? "questionmark.circle" : "s.circle"
         case .export: symbol = "arrow.up.forward.square"
         case .string: symbol = "quote.opening"
+        case let .linkeditRegion(_, kind, command, flagged):
+            if flagged || kind == .unclaimed { return ("exclamationmark.triangle", .yellow) }
+            if kind == .padding { return ("square.dashed", .secondary) }
+            symbol = command.map(Symbols.loadCommand) ?? "rectangle.split.3x1"
         case .objcClass: return ("c.square", .blue)
         case .objcProtocol: return ("p.square", .blue)
         case .objcCategory: return ("plus.square", .blue)
@@ -55,6 +82,7 @@ enum Theme {
         case .entitlement: symbol = "checkmark.seal"
         case .certificate: symbol = "checkmark.shield"
         case .problem: symbol = "exclamationmark.triangle"
+        case let .node(_, systemImage): symbol = systemImage
         }
         return (symbol, tint(forSymbol: symbol))
     }

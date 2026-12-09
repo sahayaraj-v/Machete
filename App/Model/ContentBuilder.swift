@@ -46,6 +46,10 @@ struct ContentBuilder {
 
         case let .loadCommand(t, index):
             guard let image = target(t)?.image, let command = image.loadCommands.first(where: { $0.index == index }) else { return missing }
+            if command.segment?.name == "__LINKEDIT", !image.linkeditRegions().isEmpty {
+                return .table(TableSpec(id: "linkedit", nameTitle: "Region", detailTitle: "Details", typeTitle: "Source",
+                                        columns: [.name, .offset, .size, .type, .detail]), linkeditRows(image))
+            }
             if let segment = command.segment, !segment.sections.isEmpty {
                 return .table(sectionSpec, segment.sections.map { sectionRow($0, image) })
             }
@@ -154,6 +158,9 @@ struct ContentBuilder {
             return .table(TableSpec(id: "swiftProtocols", typeTitle: "Kind", columns: [.name, .address, .offset, .type]),
                           analysis.swift.protocols.map { swiftRow($0, ref: .swiftProtocol($0.index)) })
 
+        case .region, .item, .chunk:
+            return missing
+
         case let .problems(t):
             guard let image = target(t)?.image else { return missing }
             let rows = image.warnings.enumerated().map { i, w in Row(id: i, name: w.capitalizedSentence, ref: .problem) }
@@ -213,6 +220,78 @@ struct ContentBuilder {
         guard !s.isZeroFill, s.size > 0 else { return nil }
         let start = Int(s.offset)
         return start..<(start + Int(min(s.size, UInt64(Int32.max))))
+    }
+
+    func linkeditRows(_ image: MachOImage) -> [Row] {
+        let regions = image.linkeditRegions()
+        return regions.map { r in
+            let command = r.commandIndex.flatMap { i in image.loadCommands.first { $0.index == i } }
+            let type: String
+            var detail: String
+            switch r.kind {
+            case .data:
+                type = command?.name ?? ""
+                detail = r.source.map { "Pointed to by \($0)" } ?? ""
+            case .padding, .unclaimed:
+                type = r.kind == .padding ? "Padding" : "Unclaimed"
+                detail = (r.kind == .padding ? "Zero bytes " : "Non-zero bytes ") + gapPosition(r, in: regions)
+            }
+            if !r.problems.isEmpty { detail = r.problems.joined(separator: "; ").capitalizedSentence + (detail.isEmpty ? "" : " · " + detail) }
+            return Row(id: r.index, name: r.name, offset: r.range.lowerBound, size: UInt64(r.size), type: type, detail: detail,
+                       range: r.range.clamped(to: 0..<image.reader.count),
+                       ref: .linkeditRegion(r.index, r.kind, command: command?.command, flagged: !r.problems.isEmpty))
+        }
+    }
+
+    /// "before String table", "after Code signature", "at the end of __LINKEDIT"…
+    func gapPosition(_ region: LinkeditRegion, in regions: [LinkeditRegion]) -> String {
+        let next = regions.first { $0.index > region.index && $0.kind == .data }
+        let previous = regions.last { $0.index < region.index && $0.kind == .data }
+        switch (previous, next) {
+        case let (_, next?):
+            let alignment = next.range.lowerBound == 0 ? 0 : 1 << min(next.range.lowerBound.trailingZeroBitCount, 14)
+            return "before \(next.name.lowercased())" + (alignment >= 8 ? ", which starts \(alignment)-byte aligned" : "")
+        case let (previous?, nil): return "after \(previous.name.lowercased()), at the end of __LINKEDIT"
+        case (nil, nil): return "in __LINKEDIT"
+        }
+    }
+
+    func linkeditInspector(_ image: MachOImage, index: Int) -> InspectorContent? {
+        let regions = image.linkeditRegions()
+        guard let r = regions[safe: index] else { return nil }
+        let row = linkeditRows(image)[safe: index]
+        var fields = [
+            Field("Region", r.name), Field("Kind", row?.type ?? ""),
+            Field("Start", Fmt.hex(r.range.lowerBound)), Field("End", Fmt.hex(r.range.upperBound)),
+            Field("Size", "\(Formatters.size(UInt64(r.size))) (\(r.size) bytes)"),
+        ]
+        if let i = r.commandIndex, let command = image.loadCommands.first(where: { $0.index == i }) {
+            fields += [Field("Load command", "#\(i) \(command.name)"), Field("Offset field", r.source ?? "")]
+        } else {
+            fields.append(Field("Position", gapPosition(r, in: regions).capitalizedSentence))
+        }
+        var sections = [InspectorSection(title: nil, fields: fields)]
+        if !r.problems.isEmpty {
+            sections.append(InspectorSection(title: "Problems",
+                                             fields: r.problems.enumerated().map { Field("\($0.offset + 1)", $0.element.capitalizedSentence) }))
+        }
+        return InspectorContent(title: r.name, subtitle: row?.type, sections: sections, range: row?.range)
+    }
+
+    func linkeditSummary(_ image: MachOImage) -> [InspectorSection] {
+        let regions = image.linkeditRegions()
+        let total = { (kind: LinkeditRegion.Kind) in regions.filter { $0.kind == kind }.reduce(0) { $0 + $1.size } }
+        var fields: [Field] = []
+        if let s = image.segment(named: "__LINKEDIT") {
+            fields += [Field("Segment offset", Fmt.hex(s.fileOffset)), Field("Segment size", Formatters.size(s.fileSize))]
+        }
+        fields += [
+            Field("Regions", "\(regions.filter { $0.kind == .data }.count)"),
+            Field("Padding", "\(total(.padding)) bytes"),
+            Field("Unclaimed non-zero bytes", "\(total(.unclaimed))"),
+            Field("Regions with problems", "\(regions.filter { !$0.problems.isEmpty }.count)"),
+        ]
+        return [InspectorSection(title: nil, fields: fields)]
     }
 
     func signatureRange(_ image: MachOImage) -> Range<Int>? {
@@ -352,7 +431,11 @@ struct ContentBuilder {
                                     sections: [InspectorSection(title: nil, fields: image.header.fields)], range: 0..<image.header.size)
         case let .loadCommand(_, index):
             guard let image, let command = image.loadCommands.first(where: { $0.index == index }) else { break }
-            return loadCommandInspector(command)
+            var content = loadCommandInspector(command)
+            if command.segment?.name == "__LINKEDIT", !image.linkeditRegions().isEmpty {
+                content.sections += linkeditSummary(image).map { InspectorSection(title: "Layout", fields: $0.fields) }
+            }
+            return content
         case let .section(_, ordinal):
             guard let image, let section = image.section(ordinal: ordinal) else { break }
             return InspectorContent(title: section.qualifiedName, subtitle: section.typeName,
@@ -424,6 +507,8 @@ struct ContentBuilder {
             return InspectorContent(title: row.displayName(demangle: true), subtitle: "Exported symbol",
                                     sections: [InspectorSection(title: nil, fields: fields)],
                                     range: row.offset.map { $0..<($0 + 4) })
+        case let .linkeditRegion(index, _, _, _):
+            return image.flatMap { linkeditInspector($0, index: index) }
         case let .string(id):
             guard let s = analysis?.stringValues[safe: id] else { return nil }
             return InspectorContent(title: "C String", subtitle: s.section, sections: [InspectorSection(title: nil, fields: [
@@ -483,7 +568,7 @@ struct ContentBuilder {
             return InspectorContent(title: key, subtitle: row.type, sections: [InspectorSection(title: nil, fields: [
                 Field("Key", key), Field("Type", row.type), Field("Value", row.detail),
             ])], range: nil, text: analysis?.signature?.entitlements)
-        case .certificate:
+        case .certificate, .node:
             return nil
         }
     }

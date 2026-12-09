@@ -56,6 +56,12 @@ enum NodeKind: Hashable, Sendable {
     case libraries(Int)
     case symbols(Int, SymbolScope)
     case strings(Int)
+    /// A `__LINKEDIT` region, by its index in `linkeditRegions()`.
+    case region(Int, index: Int)
+    /// A structure inside a section or region (a string, a pointer, a hash…).
+    case item(Int)
+    /// A group of consecutive items, so long lists stay quick to expand.
+    case chunk(Int)
     case codeSignature(Int)
     case entitlements(Int)
     case objc(Int)
@@ -71,7 +77,7 @@ enum NodeKind: Hashable, Sendable {
         switch self {
         case .file, .failedSlice: nil
         case let .target(t), let .header(t), let .loadCommands(t), let .loadCommand(t, _), let .section(t, _),
-             let .libraries(t), let .symbols(t, _), let .strings(t), let .codeSignature(t), let .entitlements(t),
+             let .libraries(t), let .symbols(t, _), let .strings(t), let .region(t, _), let .item(t), let .chunk(t), let .codeSignature(t), let .entitlements(t),
              let .objc(t), let .objcClasses(t), let .objcProtocols(t), let .objcCategories(t), let .swift(t),
              let .swiftTypes(t), let .swiftProtocols(t), let .problems(t):
             t
@@ -98,6 +104,12 @@ struct SidebarNode: Identifiable, Hashable, Sendable {
     var subtitle: String?
     let systemImage: String
     var children: [SidebarNode]?
+    /// Bytes this node covers, relative to the image; used to find the node under a hex-view click.
+    var range: Range<Int>? = nil
+    /// Children built only when the node is first expanded (see `StructureBuilder`).
+    var lazy: LazyChildren? = nil
+
+    var isExpandable: Bool { !(children?.isEmpty ?? true) || lazy != nil }
 
     /// Text VoiceOver reads for the row.
     var accessibilityLabel: String {
@@ -143,7 +155,9 @@ enum TreeBuilder {
         var nodes: [SidebarNode] = []
 
         nodes.append(SidebarNode(id: "\(p)/header", kind: .header(t), title: "Header",
-                                 subtitle: "\(image.header.cpuName), \(image.header.fileTypeName)", systemImage: "doc.text"))
+                                 subtitle: "\(image.header.cpuName), \(image.header.fileTypeName)", systemImage: "doc.text",
+                                 range: 0..<image.header.size))
+        let regions = image.linkeditRegions()
 
         let commands = image.loadCommands.map { command -> SidebarNode in
             let id = "\(p)/lc/\(command.index)"
@@ -151,9 +165,19 @@ enum TreeBuilder {
                                    subtitle: loadCommandSubtitle(command), systemImage: Symbols.loadCommand(command.command))
             if let segment = command.segment, !segment.sections.isEmpty {
                 node.children = segment.sections.map { section in
-                    SidebarNode(id: "\(id)/s\(section.ordinal)", kind: .section(t, ordinal: section.ordinal), title: section.name,
-                                subtitle: nil, systemImage: Symbols.section(section))
+                    let hasData = !section.isZeroFill && section.size > 0
+                    return SidebarNode(id: "\(id)/s\(section.ordinal)", kind: .section(t, ordinal: section.ordinal), title: section.name,
+                                       subtitle: nil, systemImage: Symbols.section(section),
+                                       range: StructureBuilder.sectionRange(section, image), lazy: hasData ? .section(section.ordinal) : nil)
                 }
+            }
+            node.range = command.offset..<(command.offset + Int(command.size))
+            if command.segment?.name == "__LINKEDIT", !regions.isEmpty {
+                node.lazy = .linkedit
+                let flagged = regions.filter { $0.kind == .unclaimed || !$0.problems.isEmpty }.count
+                if flagged > 0 { node.subtitle = "__LINKEDIT · \(flagged) flagged" }
+            } else if regions.contains(where: { $0.commandIndex == command.index }) {
+                node.lazy = .commandRegions(command.index)
             }
             return node
         }

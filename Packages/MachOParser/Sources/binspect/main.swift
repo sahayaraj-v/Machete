@@ -29,6 +29,7 @@ let commands: [(String, String)] = [
     ("imports", "Imported symbols (chained fixups, or undefined symbols)"),
     ("strings", "C strings from string-literal sections"),
     ("functions", "Function start addresses (LC_FUNCTION_STARTS)"),
+    ("linkedit", "Regions of __LINKEDIT, with padding and unclaimed bytes"),
     ("signature", "Code signature: code directories, entitlements"),
     ("hexdump", "Hex dump of a file range or a section"),
 ]
@@ -382,6 +383,24 @@ func printFunctions(_ image: MachOImage) {
     }
 }
 
+func printLinkedit(_ image: MachOImage) {
+    let regions = image.linkeditRegions()
+    let rows = limited(regions.compactMap { r -> [Cell]? in
+        let command = r.commandIndex.flatMap { i in image.loadCommands.first { $0.index == i } }
+        let origin = command.map { "\($0.name) \(r.source ?? "")" } ?? ""
+        guard matches(r.name, origin) else { return nil }
+        let color: (String) -> String = switch r.kind {
+        case .data: { $0 }
+        case .padding: style.dim
+        case .unclaimed: style.yellow
+        }
+        let note = r.problems.isEmpty ? "" : "  ⚠ " + r.problems.joined(separator: "; ")
+        return [Cell(Fmt.hex(r.range.lowerBound)), Cell(Fmt.hex(r.range.upperBound)), Cell("\(r.size)"),
+                Cell(r.name, color), Cell(origin + note, r.problems.isEmpty ? style.dim : style.yellow)]
+    })
+    table(["start", "end", "size", "region", "source"], rows, rightAligned: [2])
+}
+
 func printSignature(_ image: MachOImage) {
     let signature: CodeSignature
     do {
@@ -511,6 +530,7 @@ for slice in slices {
         case "imports": printImports(image)
         case "strings": printStrings(image)
         case "functions": printFunctions(image)
+        case "linkedit": printLinkedit(image)
         case "signature": printSignature(image)
         case "hexdump": printHexDump(image)
         default: usage()

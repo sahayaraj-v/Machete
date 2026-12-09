@@ -13,6 +13,12 @@ struct HexView: NSViewRepresentable {
     let highlight: Range<Int>?
     /// Changes when the user asks to show the selection ("Show in Hex View").
     let scrollRequest: Int
+    /// Coloured runs of bytes, sorted by offset.
+    var spans: [HexSpan] = []
+    /// Called with the offset of a clicked byte.
+    var onClick: (Int) -> Void = { _ in }
+    /// Called with a description of the byte under the pointer, or nil when it leaves.
+    var onHover: (String?) -> Void = { _ in }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -32,7 +38,12 @@ struct HexView: NSViewRepresentable {
         let readerChanged = context.coordinator.identity != identity || hex.reader == nil
         context.coordinator.identity = identity
         let highlightChanged = hex.highlight != highlight
-        if readerChanged { hex.reader = reader }
+        if readerChanged {
+            hex.reader = reader
+            hex.spans = spans
+        }
+        hex.onClick = onClick
+        hex.onHover = onHover
         if highlightChanged || readerChanged { hex.highlight = highlight }
         hex.updateSize(minimumWidth: scrollView.contentSize.width)
         if highlightChanged || readerChanged || context.coordinator.lastScrollRequest != scrollRequest {
@@ -63,6 +74,11 @@ final class HexDocumentView: NSView {
             updateAccessibility()
         }
     }
+
+    var spans: [HexSpan] = [] { didSet { needsDisplay = true } }
+    var onClick: (Int) -> Void = { _ in }
+    var onHover: (String?) -> Void = { _ in }
+    private var lastHover: String?
 
     private let bytesPerRow = 16
     private let inset = NSSize(width: 10, height: 6)
@@ -147,6 +163,8 @@ final class HexDocumentView: NSView {
             guard count > 0, let bytes = try? reader.data(start, count) else { continue }
             let y = inset.height + CGFloat(row) * lineHeight
 
+            drawSpans(row: row, start: start, count: count, y: y)
+
             // Highlight first, so text draws on top.
             if let highlight, highlight.overlaps(start..<(start + count)) {
                 let from = max(highlight.lowerBound, start) - start
@@ -179,6 +197,104 @@ final class HexDocumentView: NSView {
             hex.draw(at: NSPoint(x: hexColumn, y: y + 1))
             ascii.draw(at: NSPoint(x: asciiColumn, y: y + 1))
         }
+    }
+
+    // MARK: Colours
+
+    /// Index of the first span that may overlap `offset`.
+    private func firstSpan(atOrBefore offset: Int) -> Int {
+        var low = 0, high = spans.count
+        while low < high {
+            let mid = (low + high) / 2
+            if spans[mid].range.lowerBound <= offset { low = mid + 1 } else { high = mid }
+        }
+        var i = max(0, low - 1)
+        // Step back over spans that started earlier but still reach this offset (overlaps).
+        while i > 0, spans[i - 1].range.upperBound > offset, low - i < 8 { i -= 1 }
+        return i
+    }
+
+    func span(at offset: Int) -> HexSpan? {
+        guard !spans.isEmpty else { return nil }
+        var i = firstSpan(atOrBefore: offset)
+        var best: HexSpan?
+        while i < spans.count, spans[i].range.lowerBound <= offset {
+            if spans[i].range.contains(offset), best.map({ spans[i].range.count < $0.range.count }) ?? true { best = spans[i] }
+            i += 1
+        }
+        return best
+    }
+
+    private func drawSpans(row: Int, start: Int, count: Int, y: CGFloat) {
+        guard !spans.isEmpty else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let end = start + count
+        var i = firstSpan(atOrBefore: start)
+        while i < spans.count, spans[i].range.lowerBound < end {
+            let span = spans[i]
+            i += 1
+            guard span.range.upperBound > start else { continue }
+            let from = max(span.range.lowerBound, start) - start
+            let to = min(span.range.upperBound, end) - start
+            let color = Theme.byteColor(span.category)
+            let alpha: CGFloat = span.category == .padding ? (dark ? 0.10 : 0.07) : (dark ? 0.30 : 0.18)
+            color.withAlphaComponent(alpha).setFill()
+            let left = hexColumn + (CGFloat(from * 3 + (from >= 8 ? 1 : 0)) - 0.5) * charWidth
+            let right = hexColumn + (CGFloat((to - 1) * 3 + 2 + (to - 1 >= 8 ? 1 : 0)) + 0.5) * charWidth
+            NSRect(x: left, y: y, width: right - left, height: lineHeight).fill()
+            NSRect(x: asciiColumn + CGFloat(from) * charWidth, y: y, width: CGFloat(to - from) * charWidth, height: lineHeight).fill()
+            // A bar marks where each structure starts.
+            if span.range.lowerBound >= start, span.category != .padding {
+                color.withAlphaComponent(0.9).setFill()
+                NSRect(x: left, y: y, width: 2, height: lineHeight).fill()
+            }
+        }
+    }
+
+    // MARK: Mouse
+
+    /// The offset of the byte under a point in the hex or text column.
+    private func offset(at point: NSPoint) -> Int? {
+        guard let reader else { return nil }
+        let row = Int(floor((point.y - inset.height) / lineHeight))
+        guard row >= 0, row < rowCount else { return nil }
+        let index: Int
+        if point.x >= hexColumn - charWidth / 2, point.x < asciiColumn - charWidth {
+            let c = max(0, Int(floor((point.x - hexColumn + charWidth / 2) / charWidth)))
+            index = c < 24 ? c / 3 : (c == 24 ? 7 : (c - 1) / 3)
+        } else if point.x >= asciiColumn, point.x < asciiColumn + CGFloat(bytesPerRow) * charWidth {
+            index = Int((point.x - asciiColumn) / charWidth)
+        } else {
+            return nil
+        }
+        let offset = row * bytesPerRow + min(max(index, 0), bytesPerRow - 1)
+        return offset < reader.count ? offset : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        if let offset = offset(at: convert(event.locationInWindow, from: nil)) { onClick(offset) }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let text = offset(at: convert(event.locationInWindow, from: nil)).map { o in
+            "\(Fmt.hex(o)): \(span(at: o)?.name ?? "")"
+        }
+        guard text != lastHover else { return }
+        lastHover = text
+        onHover(text)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        lastHover = nil
+        onHover(nil)
     }
 
     private static func fill(_ rect: NSRect, roundTop: Bool, roundBottom: Bool) {

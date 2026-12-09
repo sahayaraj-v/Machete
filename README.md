@@ -3,7 +3,8 @@
 <img src="Config/AppIcon.png" width="128" alt="Machete app icon">
 
 A native macOS app that opens Mach-O binaries and shows their structure as a navigable tree:
-header, load commands, segments and sections, symbols, strings, code signature, and
+header, load commands, segments and sections, symbols, strings, the `__LINKEDIT` layout
+(every table, with alignment padding and unclaimed bytes flagged), code signature, and
 Objective-C and Swift metadata. It is written in Swift and SwiftUI, has no third-party
 dependencies, and parses every file itself, without calling `otool`, `nm` or `codesign`.
 
@@ -110,7 +111,13 @@ scripts/                       run.sh (build, run, test), make-icon.swift (draws
   parses the header, load commands, segments, sections and symbol table eagerly. Everything
   else is decoded on demand: exports, chained fixups, function starts, C strings, the code
   signature (`CodeSignature`, plus `Certificates.swift`, a minimal BER reader that finds the
-  signing identity), `objcMetadata()` and `swiftMetadata()`.
+  signing identity), `objcMetadata()` and `swiftMetadata()`. `linkeditRegions()` lists every
+  `__LINKEDIT` table a load command points at, in file order, and fills the gaps with padding
+  (all zero) or unclaimed (non-zero) regions, flagging overlaps and out-of-segment tables.
+  `items(in:)` breaks a section or a `__LINKEDIT` region into the structures inside it, each
+  with its byte range: strings, pointers, stubs, functions, symbol-table entries, indirect
+  symbols, function starts, fixup imports, export-trie nodes, and code-signature blobs down
+  to each page hash.
 - `PointerResolver` decodes pointers stored in data, including chained-fixup encodings
   (`DYLD_CHAINED_PTR_64`, `_64_OFFSET`, `ARM64E` and the userland variants), and Swift's
   32-bit relative and indirect pointers. The Objective-C and Swift readers are built on it.
@@ -124,6 +131,14 @@ scripts/                       run.sh (build, run, test), make-icon.swift (draws
   The view takes the file URL, and `DocumentModel.load()` maps and parses the file in a
   detached task while a progress indicator shows.
 - The sidebar tree is built only from already-parsed structure, so it is available at once.
+  Sections and `__LINKEDIT` tables expand into their contents (`App/Model/Structure.swift`):
+  children are built the first time a node opens, and lists longer than 500 are grouped.
+  `__LINKEDIT` tables appear both under the `__LINKEDIT` segment and under the load command
+  that points at them. Selecting the `__LINKEDIT` segment command lists its regions in file
+  order, with padding and unclaimed bytes flagged.
+- The hex view colours every byte by what it belongs to (the palette button shows the key).
+  Clicking a byte selects the most specific structure containing it and reveals it in the
+  sidebar.
   Nodes that need heavy work (symbols with demangled names, strings, exports, the code
   signature, Objective-C and Swift metadata) wait for that slice's `Analysis`. It is computed
   once in the background, cancellably, and cached.

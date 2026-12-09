@@ -106,6 +106,85 @@ func tempDirectory() throws -> URL {
     #expect(image.cStrings().last?.address == 0x1_0000_0000 + UInt64(dataOffset) + 6)
 }
 
+@Test func mapsLinkeditRegionsAndPadding() throws {
+    // __LINKEDIT at 0x100: string table (12 bytes), 4 bytes of zero padding, code signature (16 bytes),
+    // then 8 non-zero bytes no load command claims. Function starts overlaps the string table.
+    var segment = le(UInt32(LC.segment64)) + le(UInt32(72)) + padded("__LINKEDIT", 16)
+    segment += le(UInt64(0x1_0000_4000)) + le(UInt64(0x4000)) + le(UInt64(0x100)) + le(UInt64(40))
+    segment += le(Int32(1)) + le(Int32(1)) + le(UInt32(0)) + le(UInt32(0))
+    let symtab = le(UInt32(LC.symtab)) + le(UInt32(24)) + le(UInt32(0)) + le(UInt32(0)) + le(UInt32(0x100)) + le(UInt32(12))
+    let signature = le(UInt32(LC.codeSignature)) + le(UInt32(16)) + le(UInt32(0x110)) + le(UInt32(16))
+    let starts = le(UInt32(LC.functionStarts)) + le(UInt32(16)) + le(UInt32(0x104)) + le(UInt32(4))
+    let headerAndCommands = 32 + 72 + 24 + 16 + 16
+    var linkedit = [UInt8](repeating: 0, count: 0x100 - headerAndCommands)
+    linkedit += Array("\0_main\0_foo\0".utf8) + [0, 0, 0, 0] + [UInt8](repeating: 0xfa, count: 16) + [UInt8](repeating: 0xee, count: 8)
+
+    let image = try MachOImage(reader: ByteReader(makeMachO(commands: [segment, symtab, signature, starts], trailing: linkedit)))
+    let regions = image.linkeditRegions()
+    #expect(regions.map(\.name) == ["String table", "Function starts", "Padding", "Code signature", "Unclaimed bytes"])
+    #expect(regions.map(\.kind) == [.data, .data, .padding, .data, .unclaimed])
+    #expect(regions[2].range == 0x10c..<0x110)
+    #expect(regions[3].range == 0x110..<0x120)
+    #expect(regions[3].source == "dataoff")
+    #expect(regions[1].problems == ["overlaps string table"])
+    #expect(regions[4].range == 0x120..<0x128)
+    #expect(!regions[4].problems.isEmpty)
+}
+
+@Test func mapsLinkeditOfSystemBinary() throws {
+    let file = try BinaryFile(contentsOf: URL(fileURLWithPath: "/bin/ls"))
+    for image in file.slices.compactMap(\.image) {
+        let regions = image.linkeditRegions()
+        let segment = try #require(image.segment(named: "__LINKEDIT"))
+        #expect(regions.first?.range.lowerBound == Int(segment.fileOffset))
+        #expect(regions.last?.name == "Code signature")
+        #expect(regions.last?.range.upperBound == Int(segment.fileOffset + segment.fileSize))
+        // Regions tile the segment with no holes.
+        for (a, b) in zip(regions, regions.dropFirst()) { #expect(a.range.upperBound <= b.range.lowerBound) }
+        #expect(regions.allSatisfy { $0.kind != LinkeditRegion.Kind.unclaimed && $0.problems.isEmpty })
+    }
+}
+
+@Test func breaksSectionsAndLinkeditIntoItems() throws {
+    let file = try BinaryFile(contentsOf: URL(fileURLWithPath: "/bin/ls"))
+    for image in file.slices.compactMap(\.image) {
+        func check(_ items: [ByteItem], in range: Range<Int>) {
+            for item in items {
+                #expect(range.lowerBound <= item.range.lowerBound && item.range.upperBound <= range.upperBound, "\(item.name)")
+                check(item.children, in: item.range)
+            }
+            for (a, b) in zip(items, items.dropFirst()) { #expect(a.range.upperBound <= b.range.lowerBound, "\(a.name) / \(b.name)") }
+        }
+        for section in image.sections {
+            guard !section.isZeroFill, section.size > 0 else { continue }
+            check(image.items(in: section), in: Int(section.offset)..<(Int(section.offset) + Int(section.size)))
+        }
+        let regions = image.linkeditRegions()
+        for region in regions where image.hasItems(region) {
+            let items = image.items(in: region)
+            #expect(!items.isEmpty, "\(region.name)")
+            check(items, in: region.range)
+        }
+
+        let strings = try #require(regions.first { $0.name == "String table" })
+        let stringItems = image.items(in: strings)
+        #expect(stringItems.first?.range.lowerBound == strings.range.lowerBound)
+        #expect(stringItems.reduce(0) { $0 + $1.range.count } == strings.size)
+        #expect(stringItems.contains { $0.name == "_strcoll" })
+
+        let symtab = try #require(regions.first { $0.name == "Symbol table" })
+        #expect(image.items(in: symtab).map(\.name) == image.symbols.map(\.name))
+
+        let signature = try #require(regions.first { $0.name == "Code signature" })
+        let directory = try #require(image.items(in: signature).first { $0.name == "CodeDirectory" })
+        #expect(directory.children.contains { $0.name == "Identifier: com.apple.ls" })
+        #expect(directory.children.contains { $0.name == "Code slot hashes" && !$0.children.isEmpty })
+
+        let stubs = image.sections.first { $0.name == "__stubs" || $0.name == "__auth_stubs" }
+        if let stubs { #expect(image.items(in: stubs).contains { $0.name == "_strcoll" }) }
+    }
+}
+
 @Test func reportsTruncatedLoadCommandsAsWarnings() throws {
     var bytes = makeMachO(commands: [le(UInt32(LC.uuid)) + le(UInt32(24)) + Array(repeating: 0, count: 16)])
     bytes.removeLast(10)
@@ -400,6 +479,8 @@ protocol SwiftMetadataProbeProtocol {}
             _ = try? image.exports()
             _ = try? image.functionStarts()
             _ = try? image.codeSignature()
+            for region in image.linkeditRegions() { _ = image.items(in: region) }
+            for section in image.sections { _ = image.items(in: section) }
             _ = try? image.chainedFixups()
             _ = image.cStrings()
             _ = image.loadCommands.map(\.fields)

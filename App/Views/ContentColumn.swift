@@ -120,7 +120,7 @@ private struct RowTable: View {
             .customizationID("detail")
             .defaultVisibility(spec.columns.contains(.detail) ? .visible : .hidden)
         }
-        .contextMenu(forSelectionType: Row.ID.self) { ids in
+        .contextMenu(forSelectionType: Row.ID.self, menu: { ids in
             let rows = model.rows(for: ids)
             Button("Copy Value") { model.copyText(for: ids).map(DocumentModel.copyToPasteboard) }
                 .disabled(rows.isEmpty)
@@ -131,7 +131,15 @@ private struct RowTable: View {
                 .disabled(rows.count != 1 || rows.first?.range == nil)
             Divider()
             Button("Export…") { model.requestExport(ids.isEmpty ? .selection : .rows(ids)) }
-        }
+            if rows.count == 1, let id = rows.first.flatMap(model.sidebarID(for:)) {
+                Divider()
+                Button("Open in Sidebar") { model.select(nodeID: id, reveal: true) }
+            }
+        }, primaryAction: { ids in
+            // Double-click a child entry to open it in the sidebar.
+            guard ids.count == 1, let id = model.rows(for: ids).first.flatMap(model.sidebarID(for:)) else { return }
+            model.select(nodeID: id, reveal: true)
+        })
         .onCopyCommand {
             guard let text = model.copyText(for: model.selectedRowIDs) else { return [] }
             return [NSItemProvider(object: text as NSString)]

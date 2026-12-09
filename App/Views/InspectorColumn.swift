@@ -112,6 +112,8 @@ private struct FieldRow: View {
 private struct HexPanel: View {
     @Bindable var model: DocumentModel
     let range: Range<Int>?
+    @State private var hover: String?
+    @State private var showsLegend = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -120,12 +122,26 @@ private struct HexPanel: View {
                     .font(.subheadline.weight(.semibold))
                     .labelStyle(TintedIconLabelStyle(tint: .gray))
                 Spacer()
-                if let range {
+                if let hover {
+                    Text(hover)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if let range {
                     Text("\(Fmt.hex(range.lowerBound))–\(Fmt.hex(range.upperBound))")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                     CapsuleLabel(text: Formatters.size(range.count))
                         .help(Formatters.exactBytes(range.count))
+                }
+                Button { showsLegend.toggle() } label: {
+                    Image(systemName: "paintpalette")
+                }
+                .buttonStyle(.borderless)
+                .help("What the colours mean")
+                .popover(isPresented: $showsLegend, arrowEdge: .bottom) {
+                    HexLegend(categories: Set(model.hexSpans(for: model.currentTargetID).map(\.category)))
                 }
             }
             .padding(.horizontal, 12)
@@ -134,11 +150,37 @@ private struct HexPanel: View {
             .accessibilityElement(children: .combine)
             Divider()
             if let id = model.currentTargetID, let reader = model.reader(for: id) {
-                HexView(reader: reader, identity: id, highlight: range, scrollRequest: model.hexScrollRequest)
+                HexView(reader: reader, identity: id, highlight: range, scrollRequest: model.hexScrollRequest,
+                        spans: model.hexSpans(for: id), onClick: { model.reveal(offset: $0) }, onHover: { hover = $0 })
+                    .help("Click a byte to select the structure it belongs to")
             } else {
                 ContentUnavailableView("No Bytes", systemImage: "number", description: Text("Select an architecture to see its bytes."))
             }
         }
+    }
+}
+
+/// The hex view's colour key, listing only the kinds of bytes this image has.
+private struct HexLegend: View {
+    let categories: Set<ByteCategory>
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Colours").font(.headline)
+            ForEach(ByteCategory.allCases.filter(categories.contains), id: \.self) { category in
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(nsColor: Theme.byteColor(category)).opacity(category == .padding ? 0.25 : 0.6))
+                        .frame(width: 18, height: 12)
+                    Text(category.title)
+                }
+            }
+            Divider()
+            Text("Click a byte to select its structure.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
     }
 }
 

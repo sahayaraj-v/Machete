@@ -11,6 +11,7 @@ enum RowRef: Hashable, Sendable {
     case symbol(Int)
     case export(Int)
     case string(Int)
+    case linkeditRegion(Int, LinkeditRegion.Kind, command: UInt32?, flagged: Bool)
     case objcClass(Int)
     case objcProtocol(Int)
     case objcCategory(Int)
@@ -19,6 +20,8 @@ enum RowRef: Hashable, Sendable {
     case entitlement(String)
     case certificate(Int)
     case problem
+    /// A child node in the sidebar; double-clicking the row selects it.
+    case node(String, systemImage: String)
 }
 
 /// One row of a content table. Every list in the app (sections, symbols, libraries, strings…)
