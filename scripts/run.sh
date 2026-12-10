@@ -14,6 +14,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 CONFIG="${CONFIG:-release}"
 APP="$root/build/Machete.app"
+# The parser is a package dependency (see Package.swift). `test` and `cli` use SwiftPM's checkout
+# of it, or a local clone named by MACHOPARSER_DIR.
+parser_dir() {
+  if [[ -n "${MACHOPARSER_DIR:-}" ]]; then echo "$MACHOPARSER_DIR"; return; fi
+  swift package resolve >/dev/null
+  echo "$root/.build/checkouts/MachOParser"
+}
 
 mode="${1:-app}"
 case "$mode" in
@@ -47,21 +54,22 @@ case "$mode" in
     if [[ $# -gt 0 ]]; then open -a "$APP" "$@"; else open "$APP"; fi
     ;;
   cli)
-    cd Packages/MachOParser
-    swift build -c "$CONFIG" --product binspect
-    exec "$(swift build -c "$CONFIG" --show-bin-path)/binspect" "$@"
+    parser="$(parser_dir)"
+    scratch=(--package-path "$parser" --scratch-path "$root/.build/machoparser")
+    swift build "${scratch[@]}" -c "$CONFIG" --product binspect
+    exec "$(swift build "${scratch[@]}" -c "$CONFIG" --show-bin-path)/binspect" "$@"
     ;;
   test)
-    cd Packages/MachOParser
-    flags=()
+    parser="$(parser_dir)"
+    flags=(--package-path "$parser" --scratch-path "$root/.build/machoparser")
     # Without Xcode, Swift Testing lives in the Command Line Tools and must be located explicitly.
     if [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
       dev="$(xcode-select -p)/Library/Developer"
-      flags=(-Xswiftc -F -Xswiftc "$dev/Frameworks"
+      flags+=(-Xswiftc -F -Xswiftc "$dev/Frameworks"
              -Xlinker -F -Xlinker "$dev/Frameworks"
              -Xlinker -rpath -Xlinker "$dev/Frameworks"
              -Xlinker -rpath -Xlinker "$dev/usr/lib")
     fi
-    exec swift test ${flags[@]+"${flags[@]}"} "$@"
+    exec swift test "${flags[@]}" "$@"
     ;;
 esac

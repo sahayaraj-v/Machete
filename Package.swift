@@ -12,7 +12,7 @@ let package = Package(
     name: "Machete",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "Machete", targets: ["Machete"])],
-    dependencies: [.package(path: "Packages/MachOParser")],
+    dependencies: [.package(url: "https://github.com/sahayaraj-v/MachOParser.git", from: "1.0.0")],
     targets: [
         .executableTarget(
             name: "Machete",
